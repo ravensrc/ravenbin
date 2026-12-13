@@ -1,0 +1,11 @@
+.git
+.github
+data
+bin
+dist
+ravenbin
+*.test
+*.md
+docker-compose.yml
+.golangci.yml
+.goreleaser.yaml

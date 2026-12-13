@@ -1,0 +1,83 @@
+name: Bug report
+description: Something in Ravenbin does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug.
+
+        **Security problem?** Do not file it here. Use
+        [private vulnerability reporting](https://github.com/ravensrc/ravenbin/security/advisories/new).
+  - type: checkboxes
+    attributes:
+      label: Before you start
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: This is not a security vulnerability.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ravenbin version
+      description: Output of `ravenbin -version`, or the image tag.
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running it?
+      options:
+        - Release binary
+        - Docker / Docker Compose
+        - Built from source
+        - go install
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: Ubuntu 24.04 amd64
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Configuration
+      description: |
+        The environment variables you set, and whether a reverse proxy is in
+        front. **Remove secrets such as `WRITE_TOKENS`.**
+      render: shell
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: A `curl` command or the exact clicks that trigger the problem.
+      placeholder: |
+        1. Upload with `curl ...`
+        2. Open ...
+        3. See ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: Include the HTTP status and response body where relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server logs
+      description: Relevant lines from stderr. Please remove anything private.
+      render: text

@@ -1,0 +1,4 @@
+# Normalise line endings so Windows checkouts build identical embedded assets.
+* text=auto eol=lf
+
+go.sum linguist-generated=true

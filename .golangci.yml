@@ -1,0 +1,54 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gosec
+    - misspell
+    - nolintlint
+    - unconvert
+    - usestdlibvars
+  settings:
+    gosec:
+      excludes:
+        # Header fields are fixed-width and bounded by construction.
+        - G115
+        # Paths are built from the configured data dir and a validated key.
+        - G304
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+  exclusions:
+    presets:
+      - comments
+      - std-error-handling
+    rules:
+      # Tests may be sloppier than production code.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gosec
+          - usestdlibvars
+      # The test helper reads and closes every response body itself.
+      - path: _test\.go
+        linters:
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/ravensrc/ravenbin
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

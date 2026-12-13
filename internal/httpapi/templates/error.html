@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · ravenbin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v={{.Version}}">
+  <script src="/static/theme.js?v={{.Version}}"></script>
+</head>
+<body>
+  <header class="bar"><a class="brand" href="/">ravenbin</a></header>
+  <main class="panel">
+    <h2>{{.Title}}</h2>
+    <p>{{.Message}}</p>
+    <p><a class="button" href="/">New paste</a></p>
+  </main>
+</body>
+</html>
