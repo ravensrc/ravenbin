@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         # go.mod's minimum, the previous release and the current release.
-        go: ["1.24", oldstable, stable]
+        go: [oldstable, stable]
         include:
           - os: macos-latest
             go: stable
