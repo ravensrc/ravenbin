@@ -2,7 +2,7 @@ name: govulncheck
 
 on:
   push:
-    branches: [main]
+    branches: [develop, "release/**"]
   pull_request:
   schedule:
     # New advisories appear without any code change, so scan weekly too.
