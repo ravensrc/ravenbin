@@ -40,7 +40,7 @@ go install github.com/ravensrc/ravenbin/cmd/ravenbin@latest
 
 ### Quick start
 
-Requires Go 1.24 or newer.
+Requires Go 1.26 or newer.
 
 ```sh
 CGO_ENABLED=0 go build ./cmd/ravenbin

@@ -18,7 +18,7 @@ well-scoped features are all welcome. By taking part you agree to follow the
 
 ## Development setup
 
-You need Go 1.24 or newer. [golangci-lint](https://golangci-lint.run/welcome/install/)
+You need Go 1.26 or newer. [golangci-lint](https://golangci-lint.run/welcome/install/)
 is optional locally, but CI runs it.
 
 ```sh
