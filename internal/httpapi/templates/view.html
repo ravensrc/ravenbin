@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{.Key}} · ravenbin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v={{.Version}}">
+  <script src="/static/theme.js?v={{.Version}}"></script>
+  <script src="/static/view.js?v={{.Version}}" defer></script>
+</head>
+<body class="viewer" data-key="{{.Key}}" data-burn="{{.Burn}}" data-expires="{{.ExpiresAt}}">
+  <div class="top">
+    <header class="bar">
+      <a class="brand" href="/">ravenbin</a>
+      <span class="meta">{{.Key}} · {{.Size}} bytes · <span id="countdown"></span></span>
+      <span class="spacer"></span>
+      <button type="button" id="copy" disabled>Copy raw</button>
+      {{if not .Burn}}<a class="button" href="/raw/{{.Key}}">View raw</a>{{end}}
+      <button type="button" id="download" disabled>Download .log</button>
+      <button type="button" id="wrap" aria-pressed="false">Wrap lines</button>
+      <button type="button" data-action="theme">Theme</button>
+    </header>
+    <div class="bar">
+      <input type="search" id="filter" placeholder="Filter lines…" aria-label="Filter lines" disabled>
+      <select id="level" aria-label="Severity" disabled>
+        <option value="0">All lines</option>
+        <option value="2">Warnings and errors</option>
+        <option value="3">Errors only</option>
+      </select>
+      <span class="meta" id="count"></span>
+    </div>
+    <p id="notice" class="notice" hidden></p>
+  </div>
+
+  {{if .Burn}}
+  <section id="gate" class="panel">
+    <h2>This paste can be read once</h2>
+    <p>Showing it deletes it from the server. Copy or download it before you leave the page.</p>
+    <p><button type="button" id="reveal" class="primary">Show and destroy</button></p>
+  </section>
+  {{end}}
+  <p id="status" class="status" role="status"></p>
+  <main id="log" class="log"></main>
+  <noscript><p class="status">JavaScript is required for the viewer.{{if not .Burn}} <a href="/raw/{{.Key}}">Open the raw text</a>.{{end}}</p></noscript>
+</body>
+</html>

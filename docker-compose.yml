@@ -1,0 +1,21 @@
+services:
+  ravenbin:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      BASE_URL: ${BASE_URL:-}
+      WRITE_TOKENS: ${WRITE_TOKENS:-}
+      # Set to your reverse proxy's network, otherwise every client behind it
+      # shares one rate-limit bucket.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+    volumes:
+      - ravenbin-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  ravenbin-data:

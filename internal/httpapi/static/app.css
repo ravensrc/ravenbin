@@ -1,0 +1,71 @@
+:root {
+  --bg: #f7f8fa; --surface: #ffffff; --text: #1b1f27; --muted: #626b7a; --line: #dde1e8;
+  --accent: #4b50c8; --accent-text: #ffffff;
+  --error: #b3232f; --error-bg: #fdecee; --warn: #8a5a00; --warn-bg: #fff5da;
+  --info: #13639c; --debug: #6b7280; --time: #2f7a4a; --path: #7a3fa0; --mark: #e7e8ff;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #0e1015; --surface: #161a22; --text: #dce0e8; --muted: #8b93a3; --line: #282e3a;
+  --accent: #9095ff; --accent-text: #0e1015;
+  --error: #ff7b86; --error-bg: #2b161b; --warn: #efbc53; --warn-bg: #2a2213;
+  --info: #69b7ee; --debug: #8b93a3; --time: #7cc795; --path: #c89be8; --mark: #282b52;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 system-ui, sans-serif; }
+a { color: var(--accent); }
+
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.brand { font: 700 16px var(--mono); text-decoration: none; color: var(--text); }
+.meta { color: var(--muted); font-size: 13px; }
+.spacer { flex: 1; }
+.top { position: sticky; top: 0; z-index: 2; }
+
+button, .button, select, input, textarea {
+  font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+}
+button, .button, select, input { padding: 4px 10px; }
+button, .button { cursor: pointer; text-decoration: none; }
+button:hover:not(:disabled), .button:hover { border-color: var(--accent); }
+button:disabled, input:disabled, select:disabled { opacity: .45; cursor: default; }
+button[aria-pressed="true"] { background: var(--mark); border-color: var(--accent); }
+.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.compose { display: flex; flex-direction: column; min-height: 100vh; }
+.compose main, .compose form { display: flex; flex-direction: column; flex: 1; }
+textarea { flex: 1; min-height: 55vh; margin: 16px; padding: 12px; resize: vertical; font: 13px/1.5 var(--mono); white-space: pre; }
+.controls { border-top: 1px solid var(--line); }
+
+.panel { max-width: 640px; margin: 32px auto; padding: 16px 24px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.compose .panel { flex: none; width: calc(100% - 32px); }
+.panel h2 { margin: 4px 0 8px; font-size: 18px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row input { flex: 1; min-width: 200px; font-family: var(--mono); }
+.status { padding: 0 16px; color: var(--muted); }
+.status:empty { display: none; }
+.status.bad { color: var(--error); }
+.notice { margin: 0; padding: 6px 16px; background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--line); }
+#filter { flex: 1; min-width: 180px; max-width: 420px; }
+
+.log { font: 12.5px/1.6 var(--mono); padding: 8px 0 40vh; overflow-x: auto; tab-size: 4; }
+.chunk { content-visibility: auto; min-width: max-content; }
+.wrap .chunk { min-width: 0; }
+.line { display: flex; }
+.ln { flex: none; width: 7ch; padding-right: 1.5ch; text-align: right; color: var(--muted); text-decoration: none; user-select: none; }
+.ln::before { content: attr(data-n); }
+.txt { white-space: pre; padding-right: 16px; }
+.wrap .txt { white-space: pre-wrap; overflow-wrap: anywhere; flex: 1; min-width: 0; }
+.line.error { background: var(--error-bg); }
+.line.warn { background: var(--warn-bg); }
+.line.frame .txt { color: var(--muted); }
+.line.selected { background: var(--mark); box-shadow: inset 3px 0 0 var(--accent); }
+.t-error { color: var(--error); font-weight: 700; }
+.t-warn { color: var(--warn); font-weight: 700; }
+.t-info { color: var(--info); font-weight: 600; }
+.t-debug { color: var(--debug); font-weight: 600; }
+.t-time { color: var(--time); }
+.t-path { color: var(--path); }

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ravenbin</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v={{.Version}}">
+  <script src="/static/theme.js?v={{.Version}}"></script>
+  <script src="/static/index.js?v={{.Version}}" defer></script>
+</head>
+<body class="compose">
+  <header class="bar">
+    <a class="brand" href="/">ravenbin</a>
+    <span class="meta">paste logs, share a link</span>
+    <span class="spacer"></span>
+    <button type="button" data-action="theme">Theme</button>
+  </header>
+
+  <main>
+    <form id="form" data-max="{{.MaxBytes}}">
+      <textarea id="text" aria-label="Text to share" spellcheck="false" autofocus
+        placeholder="Paste or type here, or drop a text file. Ctrl/⌘ + Enter creates the link."></textarea>
+      <div class="bar controls">
+        <label>Expires in
+          <select id="ttl">{{range .TTLs}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+        </label>
+        <label><input type="checkbox" id="burn"> Burn after reading</label>
+        {{if .AuthRequired}}<label>Write token <input type="password" id="token" autocomplete="off" required></label>{{end}}
+        <span class="spacer"></span>
+        <span class="meta" id="size"></span>
+        <button type="submit" class="primary">Create link</button>
+      </div>
+    </form>
+
+    <section id="result" class="panel" hidden>
+      <h2>Link ready</h2>
+      <p class="row"><input id="link" readonly aria-label="Paste link"><button type="button" id="copy-link">Copy link</button><a class="button" id="open">Open</a></p>
+      <div id="token-row">
+        <p class="meta">Delete token (shown only once):</p>
+        <p class="row"><input id="delete-token" readonly aria-label="Delete token"><button type="button" id="delete">Delete paste</button></p>
+      </div>
+      <p class="meta" id="result-note"></p>
+    </section>
+    <p id="status" class="status" role="status"></p>
+  </main>
+</body>
+</html>
