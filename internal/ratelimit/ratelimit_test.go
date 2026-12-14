@@ -82,3 +82,27 @@ func TestClientIP(t *testing.T) {
 		}
 	}
 }
+func TestOverflowBucket(t *testing.T) {
+	l := NewBounded(0.0001, 1, shardCount)
+	defer l.Close()
+	accepted := 0
+	for i := range 256 {
+		if l.Allow(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)})) {
+			accepted++
+		}
+	}
+	if l.size() > shardCount || accepted != l.size()+1 {
+		t.Fatal(l.size(), accepted)
+	}
+}
+
+func TestRepeatedForwardedHeaders(t *testing.T) {
+	r := NewIPResolver([]netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")})
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "10.0.0.1:345"
+	req.Header.Add("X-Forwarded-For", "192.0.2.1, 192.0.2.8")
+	req.Header.Add("X-Forwarded-For", "10.0.0.2, 10.0.0.3")
+	if got := r.ClientIP(req).String(); got != "192.0.2.8" {
+		t.Fatal(got)
+	}
+}

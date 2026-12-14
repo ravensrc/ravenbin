@@ -33,7 +33,7 @@ func newHandler(t testing.TB, edit func(*config.Config)) http.Handler {
 		edit(&cfg)
 	}
 	store, err := storage.Open(storage.Options{
-		Dir: cfg.DataDir, CacheBytes: cfg.CacheSizeMB << 20,
+		Dir: cfg.DataDir, MaxStorageBytes: cfg.MaxStorageBytes, CacheBytes: cfg.CacheSizeMB << 20,
 		MaxPasteBytes: int(cfg.MaxBodyBytes), Deduplicate: cfg.Deduplicate,
 	})
 	if err != nil {
@@ -104,7 +104,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatal(ct)
 	}
 	tag := res.Header.Get("ETag")
-	if tag == "" || res.Header.Get("Cache-Control") != immutableCache {
+	if tag == "" || res.Header.Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("cache headers: %v", res.Header)
 	}
 	if res, got := do(t, "GET", ts.URL+"/raw/"+c.Key, "", "If-None-Match", tag); res.StatusCode != 304 || got != "" {

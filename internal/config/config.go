@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -15,19 +16,23 @@ import (
 
 // Config holds all runtime settings.
 type Config struct {
-	ListenAddr     string
-	BaseURL        string // empty: derived from each request
-	DataDir        string
-	MaxBodyBytes   int64
-	DefaultTTL     time.Duration
-	MinTTL         time.Duration
-	MaxTTL         time.Duration
-	CacheSizeMB    int64
-	RateLimitRPS   float64 // 0 disables rate limiting
-	RateLimitBurst int
-	TrustedProxies []netip.Prefix
-	WriteTokens    []string
-	Deduplicate    bool
+	ListenAddr       string
+	BaseURL          string // empty: derived from each request
+	DataDir          string
+	MaxBodyBytes     int64
+	DefaultTTL       time.Duration
+	MinTTL           time.Duration
+	MaxTTL           time.Duration
+	CacheSizeMB      int64
+	RateLimitRPS     float64 // 0 disables rate limiting
+	RateLimitBurst   int
+	RateLimitClients int
+	TrustedProxies   []netip.Prefix
+	WriteTokens      []string
+	Deduplicate      bool
+	RawOnly          bool
+	MaxStorageBytes  int64
+	MaxConcurrent    int
 }
 
 const (
@@ -38,16 +43,18 @@ const (
 // Default returns the zero-config settings.
 func Default() Config {
 	return Config{
-		ListenAddr:     ":8080",
-		DataDir:        "./data",
-		MaxBodyBytes:   5 << 20,
-		DefaultTTL:     168 * time.Hour,
-		MinTTL:         5 * time.Minute,
-		MaxTTL:         720 * time.Hour,
-		CacheSizeMB:    64,
-		RateLimitRPS:   2,
-		RateLimitBurst: 10,
-		Deduplicate:    true,
+		ListenAddr:       ":8080",
+		DataDir:          "./data",
+		MaxBodyBytes:     5 << 20,
+		DefaultTTL:       168 * time.Hour,
+		MinTTL:           5 * time.Minute,
+		MaxTTL:           720 * time.Hour,
+		CacheSizeMB:      64,
+		RateLimitRPS:     2,
+		RateLimitBurst:   10,
+		RateLimitClients: 65536,
+		MaxConcurrent:    32,
+		Deduplicate:      true,
 	}
 }
 
@@ -91,10 +98,13 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 	}
 
 	read("LISTEN_ADDR", str(&c.ListenAddr))
+	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
+		errs = append(errs, errors.New("LISTEN_ADDR: expected host:port"))
+	}
 	read("DATA_DIR", str(&c.DataDir))
 	read("BASE_URL", func(v string) error {
 		u, err := url.Parse(v)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.ForceQuery ||
 			strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 			return errors.New("must look like http(s)://host[:port] with no path")
 		}
@@ -102,6 +112,10 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 		return nil
 	})
 	read("MAX_BODY_BYTES", integer(&c.MaxBodyBytes, 1, maxBodyCeiling))
+	read("MAX_STORAGE_BYTES", integer(&c.MaxStorageBytes, 0, math.MaxInt64))
+	concurrent := int64(c.MaxConcurrent)
+	read("MAX_CONCURRENT", integer(&concurrent, 0, 1_000_000))
+	c.MaxConcurrent = int(concurrent)
 	defaultSet := false
 	read("DEFAULT_TTL", func(v string) error {
 		defaultSet = true
@@ -121,6 +135,9 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 	burst := int64(c.RateLimitBurst)
 	read("RATE_LIMIT_BURST", integer(&burst, 1, 1_000_000))
 	c.RateLimitBurst = int(burst)
+	clients := int64(c.RateLimitClients)
+	read("RATE_LIMIT_CLIENTS", integer(&clients, 0, 1<<30))
+	c.RateLimitClients = int(clients)
 	read("TRUSTED_PROXIES", func(v string) (err error) {
 		c.TrustedProxies, err = parsePrefixes(v)
 		return err
@@ -141,6 +158,14 @@ func FromEnv(lookup func(string) (string, bool)) (Config, error) {
 		c.Deduplicate, err = strconv.ParseBool(v)
 		return err
 	})
+
+	read("RAW_ONLY", func(v string) (err error) {
+		c.RawOnly, err = strconv.ParseBool(v)
+		return err
+	})
+	if time.Now().Add(c.MaxTTL).After(time.Unix(0, math.MaxInt64)) {
+		errs = append(errs, errors.New("MAX_TTL exceeds the timestamp range of the storage format"))
+	}
 
 	// An untouched default follows the bounds, so lowering MAX_TTL alone works.
 	if !defaultSet && c.MinTTL <= c.MaxTTL {

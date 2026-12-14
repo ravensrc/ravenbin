@@ -7,10 +7,11 @@ ARG VERSION=dev
 WORKDIR /src
 # Dependencies first, so source edits do not invalidate this layer.
 COPY go.mod go.sum ./
-RUN go mod download
-COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ravenbin ./cmd/ravenbin \
+RUN go mod download && go mod verify
+COPY cmd ./cmd
+COPY internal ./internal
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -mod=readonly -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/ravenbin ./cmd/ravenbin \
  && mkdir /out/data
 
 FROM scratch

@@ -2,15 +2,17 @@ package httpapi
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"fmt"
 	"html/template"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/ravensrc/ravenbin/internal/storage"
@@ -19,18 +21,46 @@ import (
 //go:embed templates/*.html static/*
 var assets embed.FS
 
+type asset struct {
+	plain      []byte
+	compressed func() []byte
+}
+
+func newAsset(data []byte) asset {
+	return asset{plain: data, compressed: sync.OnceValue(func() []byte {
+		var buf bytes.Buffer
+		z := gzip.NewWriter(&buf)
+		_, _ = z.Write(data)
+		_ = z.Close()
+		return buf.Bytes()
+	})}
+}
+
+func (a asset) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Accept-Encoding")
+	for encoding := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		if strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(a.compressed())
+			return
+		}
+	}
+	_, _ = w.Write(a.plain)
+}
+
 type ui struct {
 	tmpl    *template.Template
-	static  map[string][]byte
+	index   asset
+	static  map[string]asset
 	version string // content hash used to bust static caches
 }
 
-func loadUI() (*ui, error) {
+func (s *Server) loadUI() (*ui, error) {
 	tmpl, err := template.ParseFS(assets, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
-	u := &ui{tmpl: tmpl, static: map[string][]byte{}}
+	u := &ui{tmpl: tmpl, static: map[string]asset{}}
 	entries, err := fs.ReadDir(assets, "static")
 	if err != nil {
 		return nil, err
@@ -41,10 +71,17 @@ func loadUI() (*ui, error) {
 		if err != nil {
 			return nil, err
 		}
-		u.static[e.Name()] = b
+		u.static[e.Name()] = newAsset(b)
 		sum.Write(b)
 	}
 	u.version = hex.EncodeToString(sum.Sum(nil)[:8])
+	var index bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&index, "index.html", indexData{
+		Version: u.version, TTLs: s.ttlOptions(), MaxBytes: s.cfg.MaxBodyBytes, AuthRequired: len(s.cfg.WriteTokens) > 0,
+	}); err != nil {
+		return nil, err
+	}
+	u.index = newAsset(index.Bytes())
 	return u, nil
 }
 
@@ -81,20 +118,20 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+	typ := "text/javascript; charset=utf-8"
+	if path.Ext(name) == ".css" {
+		typ = "text/css; charset=utf-8"
+	}
+	w.Header().Set("Content-Type", typ)
 	if r.URL.Query().Get("v") == s.ui.version {
 		w.Header().Set("Cache-Control", immutableCache)
 	}
-	_, _ = w.Write(body)
+	body.serve(w, r)
 }
 
-func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
-	s.render(w, http.StatusOK, "index.html", indexData{
-		Version:      s.ui.version,
-		TTLs:         s.ttlOptions(),
-		MaxBytes:     s.cfg.MaxBodyBytes,
-		AuthRequired: len(s.writeTokens) > 0,
-	})
+func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	s.ui.index.serve(w, r)
 }
 
 // handleView renders the viewer shell from metadata only. The script fetches
@@ -122,9 +159,13 @@ func viewFor(version string, m storage.Meta) viewData {
 	}
 }
 
+var renderBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
 func (s *Server) render(w http.ResponseWriter, status int, name string, data any) {
-	var buf bytes.Buffer
-	if err := s.ui.tmpl.ExecuteTemplate(&buf, name, data); err != nil {
+	buf := renderBuffers.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer renderBuffers.Put(buf)
+	if err := s.ui.tmpl.ExecuteTemplate(buf, name, data); err != nil {
 		s.internalError(w, "render "+name, err)
 		return
 	}

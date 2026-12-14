@@ -16,7 +16,7 @@
       <a class="brand" href="/">ravenbin</a>
       <span class="meta">{{.Key}} · {{.Size}} bytes · <span id="countdown"></span></span>
       <span class="spacer"></span>
-      <button type="button" id="copy" disabled>Copy raw</button>
+      <button type="button" id="copy" aria-live="polite" disabled>Copy raw</button>
       {{if not .Burn}}<a class="button" href="/raw/{{.Key}}">View raw</a>{{end}}
       <button type="button" id="download" disabled>Download .log</button>
       <button type="button" id="wrap" aria-pressed="false">Wrap lines</button>
@@ -29,7 +29,9 @@
         <option value="2">Warnings and errors</option>
         <option value="3">Errors only</option>
       </select>
-      <span class="meta" id="count"></span>
+      <span class="meta" id="count" role="status"></span>
+      <button type="button" id="prev" hidden>Previous</button>
+      <button type="button" id="next" hidden>Next</button>
     </div>
     <p id="notice" class="notice" hidden></p>
   </div>
@@ -42,7 +44,7 @@
   </section>
   {{end}}
   <p id="status" class="status" role="status"></p>
-  <main id="log" class="log"></main>
+  <main id="log" class="log" tabindex="0" aria-label="Paste text"></main>
   <noscript><p class="status">JavaScript is required for the viewer.{{if not .Burn}} <a href="/raw/{{.Key}}">Open the raw text</a>.{{end}}</p></noscript>
 </body>
 </html>

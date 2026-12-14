@@ -26,26 +26,32 @@ func TestOverrides(t *testing.T) {
 		"TRUSTED_PROXIES": "10.0.0.0/8, 127.0.0.1",
 		"WRITE_TOKENS":    "a, b,",
 		"DEDUPLICATE":     "false",
+		"RAW_ONLY":        "true",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.BaseURL != "https://paste.example.com" || c.MaxTTL != 720*time.Hour ||
-		len(c.TrustedProxies) != 2 || len(c.WriteTokens) != 2 || c.Deduplicate {
+		len(c.TrustedProxies) != 2 || len(c.WriteTokens) != 2 || c.Deduplicate || !c.RawOnly {
 		t.Fatalf("unexpected config: %+v", c)
 	}
 }
 
 func TestRejectsBadValues(t *testing.T) {
 	for k, v := range map[string]string{
-		"MAX_BODY_BYTES":  "0",
-		"DEFAULT_TTL":     "1s", // below MIN_TTL
-		"MIN_TTL":         "banana",
-		"TRUSTED_PROXIES": "not-an-ip",
-		"WRITE_TOKENS":    " , ",
-		"BASE_URL":        "https://host/sub",
-		"RATE_LIMIT_RPS":  "NaN",
-		"DEDUPLICATE":     "maybe",
+		"LISTEN_ADDR":       "localhost",
+		"MAX_BODY_BYTES":    "0",
+		"DEFAULT_TTL":       "1s", // below MIN_TTL
+		"MIN_TTL":           "banana",
+		"TRUSTED_PROXIES":   "not-an-ip",
+		"WRITE_TOKENS":      " , ",
+		"BASE_URL":          "https://host/sub",
+		"RATE_LIMIT_RPS":    "NaN",
+		"DEDUPLICATE":       "maybe",
+		"RAW_ONLY":          "sometimes",
+		"MAX_STORAGE_BYTES": "-1",
+		"MAX_CONCURRENT":    "-1",
+		"MAX_TTL":           "100000d",
 	} {
 		if _, err := FromEnv(env(map[string]string{k: v})); err == nil {
 			t.Errorf("%s=%q: expected error", k, v)

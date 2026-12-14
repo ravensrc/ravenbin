@@ -2,9 +2,22 @@ services:
   ravenbin:
     build: .
     restart: unless-stopped
+    stop_grace_period: 25s
     ports:
       - "8080:8080"
     environment:
+      RAW_ONLY: ${RAW_ONLY:-false}
+      MAX_CONCURRENT: ${MAX_CONCURRENT:-32}
+      MAX_STORAGE_BYTES: ${MAX_STORAGE_BYTES:-0}
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-5242880}
+      RATE_LIMIT_CLIENTS: ${RATE_LIMIT_CLIENTS:-65536}
+      RATE_LIMIT_RPS: ${RATE_LIMIT_RPS:-2}
+      RATE_LIMIT_BURST: ${RATE_LIMIT_BURST:-10}
+      CACHE_SIZE_MB: ${CACHE_SIZE_MB:-64}
+      DEFAULT_TTL: ${DEFAULT_TTL:-}
+      MIN_TTL: ${MIN_TTL:-}
+      MAX_TTL: ${MAX_TTL:-}
+      DEDUPLICATE: ${DEDUPLICATE:-true}
       BASE_URL: ${BASE_URL:-}
       WRITE_TOKENS: ${WRITE_TOKENS:-}
       # Set to your reverse proxy's network, otherwise every client behind it

@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"log/slog"
 	"net/http"
+	"path"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ravensrc/ravenbin/internal/config"
@@ -27,6 +30,7 @@ type Server struct {
 	ips         ratelimit.IPResolver
 	limiter     *ratelimit.Limiter
 	ui          *ui
+	transfers   atomic.Int64
 	writeTokens [][sha256.Size]byte
 	started     time.Time
 }
@@ -36,18 +40,21 @@ func New(cfg config.Config, store *storage.Store, log *slog.Logger) (*Server, er
 	if log == nil {
 		log = slog.Default()
 	}
-	u, err := loadUI()
-	if err != nil {
-		return nil, err
-	}
 	s := &Server{
 		cfg:     cfg,
 		store:   store,
 		log:     log,
 		ips:     ratelimit.NewIPResolver(cfg.TrustedProxies),
-		limiter: ratelimit.New(cfg.RateLimitRPS, cfg.RateLimitBurst),
-		ui:      u,
+		limiter: ratelimit.NewBounded(cfg.RateLimitRPS, cfg.RateLimitBurst, cfg.RateLimitClients),
 		started: time.Now(),
+	}
+	if !cfg.RawOnly {
+		u, err := s.loadUI()
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.ui = u
 	}
 	for _, t := range cfg.WriteTokens {
 		s.writeTokens = append(s.writeTokens, sha256.Sum256([]byte(t)))
@@ -73,16 +80,24 @@ func (s *Server) HTTPServer() *http.Server {
 }
 
 // Handler returns the routed handler with security headers on every response.
-// Static assets and /healthz are exempt from rate limiting.
+// Static assets, /healthz and the raw-only redirect are exempt from rate limiting.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /documents", s.limited(s.handleCreate))
+	mux.HandleFunc("POST /documents", s.limited(s.withSlot(s.handleCreate)))
 	mux.HandleFunc("DELETE /documents/{key}", s.limited(s.handleDelete))
-	mux.HandleFunc("GET /raw/{key}", s.limited(s.handleRaw))
+	mux.HandleFunc("GET /raw/{key}", s.limited(s.withSlot(s.handleRaw)))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
-	mux.HandleFunc("GET /static/{file}", s.handleStatic)
-	mux.HandleFunc("GET /{$}", s.limited(s.handleIndex))
-	mux.HandleFunc("GET /{key}", s.limited(s.handleView))
+	if s.cfg.RawOnly {
+		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "https://ravensrc.net")
+			w.WriteHeader(http.StatusFound)
+		})
+		mux.HandleFunc("GET /{key}", s.limited(s.withSlot(s.handleRaw)))
+	} else {
+		mux.HandleFunc("GET /static/{file}", s.handleStatic)
+		mux.HandleFunc("GET /{$}", s.limited(s.handleIndex))
+		mux.HandleFunc("GET /{key}", s.limited(s.handleView))
+	}
 	return s.secured(mux)
 }
 
@@ -94,16 +109,39 @@ func (s *Server) secured(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Content-Security-Policy", csp)
 		h.Set("Cache-Control", "no-store") // handlers opt in to caching
+		// ServeMux otherwise generates an HTML redirect for unclean paths.
+		if s.cfg.RawOnly {
+			p := r.URL.EscapedPath()
+			if !strings.HasPrefix(p, "/") || path.Clean(p) != p {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		next.ServeHTTP(w, r)
 	})
 }
 
 func (s *Server) limited(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.limiter.Allow(s.ips.ClientIP(r)) {
+		if s.cfg.RateLimitRPS > 0 && !s.limiter.Allow(s.ips.ClientIP(r)) {
 			w.Header().Set("Retry-After", strconv.Itoa(s.limiter.RetryAfter()))
 			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
 			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) withSlot(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.MaxConcurrent > 0 && r.Method != http.MethodHead {
+			if s.transfers.Add(1) > int64(s.cfg.MaxConcurrent) {
+				s.transfers.Add(-1)
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusServiceUnavailable, "server busy")
+				return
+			}
+			defer s.transfers.Add(-1)
 		}
 		next(w, r)
 	}

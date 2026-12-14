@@ -9,3 +9,6 @@ ravenbin
 docker-compose.yml
 .golangci.yml
 .goreleaser.yaml
+.env*
+*.exe
+**/*_test.go

@@ -24,17 +24,22 @@ type shard struct {
 
 // Limiter holds one token bucket per IPv4 address or IPv6 /64.
 type Limiter struct {
-	rps    rate.Limit
-	burst  int
-	idle   time.Duration
-	seed   maphash.Seed
-	shards [shardCount]shard
-	stop   chan struct{}
-	once   sync.Once
+	perShard int
+	overflow *rate.Limiter
+	rps      rate.Limit
+	burst    int
+	idle     time.Duration
+	seed     maphash.Seed
+	shards   [shardCount]shard
+	stop     chan struct{}
+	once     sync.Once
 }
 
 // New returns a limiter. rps <= 0 disables limiting.
-func New(rps float64, burst int) *Limiter {
+func New(rps float64, burst int) *Limiter { return NewBounded(rps, burst, 0) }
+
+// NewBounded shares one overflow bucket once a shard is full.
+func NewBounded(rps float64, burst, maxClients int) *Limiter {
 	l := &Limiter{
 		rps:   rate.Limit(rps),
 		burst: burst,
@@ -42,16 +47,21 @@ func New(rps float64, burst int) *Limiter {
 		seed:  maphash.MakeSeed(),
 		stop:  make(chan struct{}),
 	}
+	if rps <= 0 {
+		return l
+	}
+	if maxClients > 0 {
+		l.perShard = (maxClients + shardCount - 1) / shardCount
+		l.overflow = rate.NewLimiter(l.rps, burst)
+	}
 	for i := range l.shards {
 		l.shards[i].m = make(map[netip.Addr]*visitor)
 	}
-	if rps > 0 {
-		// Never forget a bucket before it has had time to refill completely.
-		if refill := float64(burst) / rps * float64(time.Second); refill > float64(l.idle) {
-			l.idle = time.Duration(min(refill, float64(math.MaxInt64/2)))
-		}
-		go l.cleanup()
+	// Never forget a bucket before it has had time to refill completely.
+	if refill := float64(burst) / rps * float64(time.Second); refill > float64(l.idle) {
+		l.idle = time.Duration(min(refill, float64(math.MaxInt64/2)))
 	}
+	go l.cleanup()
 	return l
 }
 
@@ -67,10 +77,14 @@ func (l *Limiter) Allow(addr netip.Addr) bool {
 		}
 	}
 	s := &l.shards[maphash.Comparable(l.seed, addr)%shardCount]
-	now := time.Now()
 	s.mu.Lock()
+	now := time.Now()
 	v := s.m[addr]
 	if v == nil {
+		if l.perShard > 0 && len(s.m) >= l.perShard {
+			s.mu.Unlock()
+			return l.overflow.AllowN(now, 1)
+		}
 		v = &visitor{lim: rate.NewLimiter(l.rps, l.burst)}
 		s.m[addr] = v
 	}

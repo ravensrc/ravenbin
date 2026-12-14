@@ -2,8 +2,9 @@
 const $ = (id) => document.getElementById(id);
 const { key, burn, expires } = document.body.dataset;
 
-const CHUNK = 500;         // lines per content-visibility block
-const MAX_RENDER = 100000; // DOM budget; filtering still searches every line
+const CHUNK = 100;         // lines per content-visibility block
+const MAX_RENDER = 10000; // lines per page
+const MAX_LINES = 1000000;
 const MAX_HIGHLIGHT = 4000; // longer lines are shown plain to keep regexes cheap
 
 const ERROR_LINE = /\b(ERROR|FATAL|PANIC|CRITICAL|SEVERE)\b|^panic:|\blevel=(error|fatal|panic)\b|"level":\s*"(error|fatal|panic)"|\b\w+(Error|Exception):|^Traceback /;
@@ -15,7 +16,7 @@ const TOKEN = new RegExp([
   /\bINFO\b/,
   /\b(?:DEBUG|TRACE)\b/,
   /\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?/,
-  /(?:[A-Za-z]:\\|\.{0,2}\/)?(?:[\w.@-]+[/\\])+[\w.@-]+(?::\d+){0,2}|\b[\w-]+\.(?:go|js|ts|py|java|rb|rs|c|cpp|h|php|kt|cs):\d+/,
+  /(?<![\w.@-])(?:[A-Za-z]:\\|\.{0,2}\/)?(?:[\w.@-]+[/\\])+[\w.@-]+(?::\d+){0,2}|\b[\w-]+\.(?:go|js|ts|py|java|rb|rs|c|cpp|h|php|kt|cs):\d+/,
 ].map((r) => `(${r.source})`).join("|"), "g");
 const CLASSES = ["t-error", "t-warn", "t-info", "t-debug", "t-time", "t-path"];
 
@@ -23,11 +24,12 @@ let bytes;      // exact payload, for download
 let source = ""; // decoded text, for copy
 let lines = [];
 let severity;   // per line: 3 error, 2 warning, 1 stack frame, 0 other
-let visible = []; // indices of lines passing the filter
+let visible = new Uint32Array(); // indices of lines passing the filter
 let offset = 0;  // first rendered position within visible
 let selection = null;
 let anchor = 0;
 let job = 0;
+let remainingTokens;
 
 const setStatus = (msg, bad) => {
   $("status").textContent = msg;
@@ -49,12 +51,15 @@ function classify() {
 }
 
 function highlight(target, line) {
-  if (line.length > MAX_HIGHLIGHT) {
+  if (line.length > MAX_HIGHLIGHT || !remainingTokens) {
     target.textContent = line;
     return;
   }
   let last = 0;
+  let tokens = 0;
   for (const m of line.matchAll(TOKEN)) {
+    if (++tokens > 64 || !remainingTokens) break;
+    remainingTokens--;
     const span = document.createElement("span");
     span.className = CLASSES[m.slice(1).findIndex((g) => g !== undefined)];
     span.textContent = m[0];
@@ -85,14 +90,15 @@ function row(i) {
 // Renders in chunks, yielding between frames. done runs once target exists.
 function render(target, done) {
   const current = ++job;
+  remainingTokens = 30000;
   const log = $("log");
   log.textContent = "";
-  offset = 0;
-  if (target) {
-    const at = visible.indexOf(target - 1);
-    if (at >= MAX_RENDER) offset = at - 1000;
-  }
+  const at = target ? visible.indexOf(target - 1) : 0;
+  offset = Math.floor(Math.max(0, at) / MAX_RENDER) * MAX_RENDER;
   const end = Math.min(visible.length, offset + MAX_RENDER);
+  $("prev").hidden = $("next").hidden = visible.length <= MAX_RENDER;
+  $("prev").disabled = offset === 0;
+  $("next").disabled = end >= visible.length;
   let pos = offset;
   const step = () => {
     if (current !== job) return;
@@ -121,13 +127,16 @@ function render(target, done) {
 function applyFilter(target, done) {
   const needle = $("filter").value.toLowerCase();
   const min = Number($("level").value);
-  visible = [];
+  visible = visible.buffer.byteLength === lines.length * 4
+    ? new Uint32Array(visible.buffer) : new Uint32Array(lines.length);
+  let count = 0;
   let inError = false; // stack frames belong to the line above them
   for (let i = 0; i < lines.length; i++) {
     if (severity[i] !== 1) inError = severity[i] === 3;
     const level = severity[i] === 1 && inError ? 3 : severity[i];
-    if (level >= min && (!needle || lines[i].toLowerCase().includes(needle))) visible.push(i);
+    if (level >= min && (!needle || lines[i].toLowerCase().includes(needle))) visible[count++] = i;
   }
+  visible = visible.subarray(0, count);
   render(target, done);
 }
 
@@ -142,8 +151,9 @@ function parseHash() {
 function paintSelection() {
   for (const el of document.querySelectorAll(".line.selected")) el.classList.remove("selected");
   if (!selection) return;
-  for (let n = selection[0]; n <= selection[1]; n++) {
-    document.getElementById(`L${n}`)?.classList.add("selected");
+  for (const el of $("log").querySelectorAll(".line")) {
+    const n = Number(el.id.slice(1));
+    if (n >= selection[0] && n <= selection[1]) el.classList.add("selected");
   }
 }
 
@@ -189,6 +199,13 @@ $("log").addEventListener("click", (e) => {
   paintSelection();
 });
 
+function page(direction) {
+  render(visible[offset + direction * MAX_RENDER] + 1);
+  window.scrollTo(0, 0);
+}
+$("prev").addEventListener("click", () => page(-1));
+$("next").addEventListener("click", () => page(1));
+
 let debounce;
 $("filter").addEventListener("input", () => {
   clearTimeout(debounce);
@@ -222,17 +239,20 @@ async function load() {
     }
     bytes = await res.arrayBuffer();
     source = new TextDecoder().decode(bytes);
-    lines = source.split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
-    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    lines = source.split(/\r?\n/, MAX_LINES + 1);
+    const truncated = lines.length > MAX_LINES;
+    if (truncated) lines.pop();
+    if (!truncated && lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
     classify();
     for (const id of ["copy", "download", "filter", "level"]) $(id).disabled = false;
     if (burn === "true") {
       $("gate").hidden = true;
       notice("Burned after reading: the server no longer has this paste. Copy or download it now.");
     }
-    setStatus("");
+    setStatus(truncated ? "Showing the first million lines. Copy and download include the full paste." : "");
     selection = parseHash();
-    applyFilter(selection?.[0], jumpToHash);
+    applyFilter(selection?.[0], selection ? jumpToHash : undefined);
+    countdown();
   } catch (err) {
     setStatus(`Could not load the paste: ${err.message}`, true);
     if (burn === "true") $("reveal").disabled = false;

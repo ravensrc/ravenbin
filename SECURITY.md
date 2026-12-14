@@ -42,8 +42,8 @@ Out of scope:
 - Problems that need a misconfigured deployment, such as exposing the server
   without TLS or trusting a proxy network that clients can reach directly.
 - Volumetric denial of service.
-- Behaviour documented in the README, such as raw pastes being cacheable by
-  browsers and CDNs, or identical uploads sharing one link.
+- Behaviour documented in the README, such as identical uploads sharing one
+  link when deduplication is enabled.
 - Vulnerabilities in dependencies that Ravenbin does not reach. Report those
   upstream.
 

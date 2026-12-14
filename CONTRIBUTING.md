@@ -43,7 +43,7 @@ and is ignored by git.
 
 ## Making a change
 
-1. Fork the repository and create a branch from `main`.
+1. Fork the repository and create a branch from `develop`.
 2. Keep the change focused. Unrelated clean-ups belong in a separate pull
    request.
 3. Add or update tests. Bug fixes should come with a test that fails without
@@ -67,14 +67,17 @@ and is ignored by git.
 
 Short, imperative subject lines are enough. A
 [Conventional Commits](https://www.conventionalcommits.org/) prefix such as
-`fix:`, `feat:` or `docs:` is welcome. Release notes are generated from commit
-messages, and `docs:`, `test:` and `chore:` commits are left out of them.
+`fix:`, `feat:` or `docs:` is welcome.
 
 ## Releases
 
-Maintainers publish a release by pushing a tag like `v1.2.3`. The release
-workflow runs the tests, builds binaries with GoReleaser, and pushes a
-multi-architecture image to `ghcr.io/ravensrc/ravenbin`.
+Move the changes under `Unreleased` to a dated heading such as
+`## [1.2.3] - YYYY-MM-DD` and update the comparison links. The release
+workflow uses the matching section as the GitHub release notes.
+
+Create `release/v1.2.3` from the tested `develop` commit. Push an annotated
+`v1.2.3` tag at that same commit to publish binaries with GoReleaser and a
+multi-architecture image at `ghcr.io/ravensrc/ravenbin`.
 
 ## License
 

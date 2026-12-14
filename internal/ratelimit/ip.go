@@ -42,16 +42,23 @@ func (r IPResolver) ClientIP(req *http.Request) netip.Addr {
 		return peer
 	}
 	if values := req.Header.Values("X-Forwarded-For"); len(values) > 0 {
-		hops := strings.Split(strings.Join(values, ","), ",")
 		client := peer
-		for i := len(hops) - 1; i >= 0; i-- {
-			a, ok := parseIP(hops[i])
-			if !ok {
-				break
-			}
-			client = a
-			if !r.Trusted(a) {
-				break
+		for i := len(values) - 1; i >= 0; i-- {
+			hops := values[i]
+			for {
+				comma := strings.LastIndexByte(hops, ',')
+				a, ok := parseIP(hops[comma+1:])
+				if !ok {
+					return client
+				}
+				if !r.Trusted(a) {
+					return a
+				}
+				client = a
+				if comma < 0 {
+					break
+				}
+				hops = hops[:comma]
 			}
 		}
 		return client

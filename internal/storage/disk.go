@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/s2"
@@ -23,11 +26,12 @@ import (
 //	4  flags            24 raw size           96 CRC-32 of bytes 0..95
 //	8  created (unix ns) 32 content SHA-256
 const (
-	headerSize = 100
-	magic      = "RVN1"
-	flagBurn   = 1
-	fileExt    = ".s2"
-	tmpPrefix  = ".tmp-"
+	maxPasteSize = 256 << 20
+	headerSize   = 100
+	magic        = "RVN1"
+	flagBurn     = 1
+	fileExt      = ".s2"
+	tmpPrefix    = ".tmp-"
 
 	maxPooled = 16 << 20 // larger buffers are left to the GC
 )
@@ -86,13 +90,14 @@ func decodeHeader(h []byte, key string) (*entry, error) {
 		ExpiresAt: time.Unix(0, int64(binary.BigEndian.Uint64(h[16:]))),
 		Size:      int64(binary.BigEndian.Uint64(h[24:])),
 	}}
+	if e.Size <= 0 || e.Size > maxPasteSize || !e.ExpiresAt.After(e.CreatedAt) || h[4] > flagBurn {
+		return nil, errCorrupt
+	}
 	copy(e.Hash[:], h[32:64])
 	copy(e.tokenHash[:], h[64:96])
 	return e, nil
 }
 
-// writeFile compresses data and publishes it atomically: temp file, then
-// rename. Readers never observe a partial file.
 func (s *Store) writeFile(e *entry, data []byte) (int64, error) {
 	bound := s2.MaxEncodedLen(len(data))
 	if bound < 0 {
@@ -102,12 +107,34 @@ func (s *Store) writeFile(e *entry, data []byte) (int64, error) {
 	defer putBuf(buf)
 
 	encodeHeader(*buf, e)
-	compressed := s2.Encode((*buf)[headerSize:], data)
+	compressed := s2.Encode((*buf)[headerSize:], data) //nolint:staticcheck // RVN1 files must remain readable by v1.0.0.
 	out := append((*buf)[:headerSize], compressed...)
 
-	dir := filepath.Dir(s.path(e.Key))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	size := int64(len(out))
+	if used := s.reserved.Add(size); s.maxStorage > 0 && used > s.maxStorage {
+		s.reserved.Add(-size)
+		return 0, ErrFull
+	}
+	published := false
+	defer func() {
+		if !published {
+			s.reserved.Add(-size)
+		}
+	}()
+	dest := s.path(e.Key)
+	dir := filepath.Dir(dest)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = os.Mkdir(dir, 0o700)
+		if errors.Is(err, fs.ErrExist) {
+			info, err = os.Lstat(dir)
+		}
+	}
+	if err != nil {
 		return 0, err
+	}
+	if info != nil && !info.IsDir() {
+		return 0, errors.New("invalid storage directory")
 	}
 	tmp, err := os.CreateTemp(dir, tmpPrefix+"*")
 	if err != nil {
@@ -117,14 +144,25 @@ func (s *Store) writeFile(e *entry, data []byte) (int64, error) {
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), s.path(e.Key))
+	// Windows MoveFile refuses to overwrite, unlike os.Rename. On Unix,
+	// linking the finished file gives us the same collision protection.
+	if err == nil && runtime.GOOS == "windows" {
+		err = syscall.Rename(tmp.Name(), dest)
+		if err == nil {
+			published = true
+			return size, nil
+		}
+	} else if err == nil {
+		err = os.Link(tmp.Name(), dest)
+	}
+	if cleanupErr := os.Remove(tmp.Name()); cleanupErr != nil {
+		s.log.Warn("remove temporary paste", "err", cleanupErr)
 	}
 	if err != nil {
-		_ = os.Remove(tmp.Name())
 		return 0, err
 	}
-	return int64(len(out)), nil
+	published = true
+	return size, nil
 }
 
 // readFile loads and decompresses a payload. With owned set, Data is a fresh
@@ -160,6 +198,10 @@ func (s *Store) readFile(e *entry, owned bool) (Content, error) {
 	if c.Data, err = s2.Decode(dst, payload); err != nil {
 		c.Release()
 		return Content{}, fmt.Errorf("%w: %w", errCorrupt, err)
+	}
+	if sha256.Sum256(c.Data) != e.Hash {
+		c.Release()
+		return Content{}, errCorrupt
 	}
 	return c, nil
 }
@@ -200,13 +242,23 @@ func (s *Store) load() error {
 		}
 		for _, f := range files {
 			full := filepath.Join(dir, f.Name())
-			if strings.HasPrefix(f.Name(), tmpPrefix) {
-				_ = os.Remove(full) // interrupted write
+			if f.Type().IsRegular() && strings.HasPrefix(f.Name(), tmpPrefix) {
+				if err := os.Remove(full); err != nil {
+					s.log.Warn("remove interrupted write", "err", err)
+				}
 				continue
 			}
 			key, ok := strings.CutSuffix(f.Name(), fileExt)
-			if !ok || !f.Type().IsRegular() || !ValidKey(key) || key[:2] != p.Name() {
+			if !ok || !f.Type().IsRegular() || !ValidKey(key) || !strings.EqualFold(key[:2], p.Name()) {
 				continue
+			}
+			if key[:2] != p.Name() {
+				// On case-insensitive volumes, multiple prefixes share a directory.
+				actual, err := os.Stat(s.path(key))
+				original, infoErr := f.Info()
+				if err != nil || infoErr != nil || !os.SameFile(original, actual) {
+					continue
+				}
 			}
 			e, err := readEntry(full, key)
 			if err != nil {
@@ -214,7 +266,10 @@ func (s *Store) load() error {
 				continue
 			}
 			if !now.Before(e.ExpiresAt) {
-				_ = os.Remove(full)
+				if err := os.Remove(full); err != nil {
+					s.log.Warn("remove expired paste", "err", err)
+					s.reserved.Add(e.diskSize)
+				}
 				continue
 			}
 			found = append(found, e)
@@ -248,5 +303,8 @@ func readEntry(path, key string) (*entry, error) {
 		return nil, err
 	}
 	e.diskSize = info.Size()
+	if e.diskSize <= headerSize || e.diskSize > int64(headerSize+s2.MaxEncodedLen(int(e.Size))) {
+		return nil, errCorrupt
+	}
 	return e, nil
 }

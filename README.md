@@ -5,9 +5,7 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/ravensrc/ravenbin)](https://goreportcard.com/report/github.com/ravensrc/ravenbin)
 [![License: MIT](https://img.shields.io/github/license/ravensrc/ravenbin)](LICENSE)
 
-RavenSRC Ravenbin is RavenSRC's pastebin and diagnostic log server, built for the rapidly changing gaming industry and designed to be highly performant and secure. Ravenbin provides an HTTP API allowing you to pipe logs straight from your terminal, read them back as plain text or in the browser, and control how long they stay available, including burn-after-read pastes.
-
-In addition, Ravenbin ships as a single binary with the web UI and log viewer built in, allowing your system to remain free of databases and other external services.
+Ravenbin is a single-binary pastebin and diagnostic log viewer. Pipe logs in from a terminal, share a link and choose when it expires. The web UI is optional. Pastes live on local disk, with no database or external services to run.
 
 ## Features
 
@@ -16,7 +14,7 @@ In addition, Ravenbin ships as a single binary with the web UI and log viewer bu
 - Per-paste lifetimes and burn-after-read pastes.
 - Compressed on-disk storage with an in-memory cache. Pastes survive restarts.
 - Per-IP rate limiting, optional write tokens for uploads, and a delete token for every paste.
-- Strict security headers and a Content-Security-Policy on every response.
+- Plain-text raw responses with content sniffing disabled. The viewer treats paste content as text.
 
 ## Documentation
 
@@ -27,7 +25,7 @@ In addition, Ravenbin ships as a single binary with the web UI and log viewer bu
 **Docker.**
 
 ```sh
-docker run -d --name ravenbin -p 8080:8080 -v ravenbin-data:/data ghcr.io/ravensrc/ravenbin:latest
+docker run -d --name ravenbin -p 8080:8080 -v ravenbin-data:/data ghcr.io/ravensrc/ravenbin:1
 ```
 
 The container runs as user `65532`. If you bind-mount a host directory instead of a named volume, make it writable by that user.
@@ -80,8 +78,8 @@ Keep the `delete_token`: it is shown only once. If the same text was already sto
 |---|---|
 | `POST /documents` | Upload the raw request body |
 | `GET /raw/{key}` | Plain text |
-| `GET /{key}` | Log viewer |
-| `GET /` | Web form |
+| `GET /{key}` | Log viewer or plain text in raw-only mode |
+| `GET /` | Web form or temporary redirect in raw-only mode |
 | `DELETE /documents/{key}` | Delete with the delete token |
 | `GET /healthz` | Health and storage stats |
 
@@ -96,14 +94,18 @@ Malformed values are rejected with `400` instead of being ignored. When `WRITE_T
 
 ### Configuration
 
-All settings are optional environment variables.
+Settings are read from the environment at startup. Restart Ravenbin after changing them. With Compose, copy [.env.example](.env.example) to `.env` and run `docker compose up -d --build` to apply changes. The standalone binary does not load a file.
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `LISTEN_ADDR` | `:8080` | Address to listen on |
 | `BASE_URL` | from request | Public URL used in links |
 | `DATA_DIR` | `./data` | Where pastes are stored |
-| `MAX_BODY_BYTES` | `5242880` | Upload size limit |
+| `RAW_ONLY` | `false` | Disable the web UI and serve raw text at paste links |
+| `MAX_BODY_BYTES` | `5242880` | Upload limit in bytes (up to 256 MiB) |
+| `MAX_STORAGE_BYTES` | `0` | Compressed paste files including headers, 0 for unlimited |
+| `MAX_CONCURRENT` | `32` | Combined uploads and raw GETs in flight, 0 for unlimited |
+| `RATE_LIMIT_CLIENTS` | `65536` | IP buckets across 32 shards, rounded up per shard. Extra clients in full shards share one overflow bucket. Set 0 to remove the cap. |
 | `DEFAULT_TTL` | `168h` | Lifetime when none is given |
 | `MIN_TTL` / `MAX_TTL` | `5m` / `720h` | Allowed lifetime range |
 | `CACHE_SIZE_MB` | `64` | In-memory cache size |
@@ -112,15 +114,34 @@ All settings are optional environment variables.
 | `WRITE_TOKENS` | none | Bearer tokens required to upload |
 | `DEDUPLICATE` | `true` | Reuse the key for identical content |
 
-Behind a reverse proxy, set `BASE_URL` and `TRUSTED_PROXIES`. Browsers and CDNs may cache raw pastes for up to a year, even after a paste expires or is deleted.
+Set `RATE_LIMIT_RPS=0` to disable per-IP limits. When all transfer slots are busy the server returns `503` with `Retry-After`. A full storage budget returns `507` for new files. Lowering the budget leaves existing files readable. Leave disk space for filesystem overhead, backups and any files skipped during startup.
 
 Invalid values stop the server at startup with an error rather than being ignored. Durations accept Go syntax (`90m`, `36h`) plus whole days (`7d`).
+
+### Raw-only mode
+
+```sh
+RAW_ONLY=true ./ravenbin
+# Or build this checkout with Compose
+RAW_ONLY=true docker compose up -d --build
+```
+
+For Docker run, add `-e RAW_ONLY=true` before the image name on a build containing this feature. Set it back to `false` and restart or recreate the container to restore the UI.
+
+Both `GET /{key}` and `GET /raw/{key}` return the stored bytes as `text/plain; charset=utf-8` with `nosniff`. **Either GET consumes a burn paste**, including a link preview. HEAD never consumes one. GET and HEAD at `/` return an empty, non-cacheable 302 to `https://ravensrc.net`. Templates and static assets are skipped. Errors use JSON or plain text. Upload, delete and health routes keep their usual formats.
+
+### Upgrading from v1.0.0
+
+- Paste URLs, tokens and the RVN1/S2 format stay the same. Run one process per private data directory. Unix volumes must support hard links for atomic publication without overwriting another paste.
+- Raw responses now require private revalidation before reuse. Burn responses still use `no-store`. Purge old CDN entries on upgrade. Previously cached responses may remain in browsers for up to a year.
+- Send one TTL and one burn option at most per source. Empty, repeated or malformed effective options and malformed query encoding return `400`. Use valid percent encoding and remove duplicate headers. Headers still take precedence.
+- The viewer pages logs in groups of 10,000 lines and indexes up to one million lines. Copy, download and raw reads still use the full paste. Use raw reads to preserve exact bytes.
 
 ### Running in production
 
 - **Terminate TLS in front of Ravenbin** with a reverse proxy, and add `Strict-Transport-Security` there. Ravenbin itself speaks plain HTTP.
-- **Tell Ravenbin which proxies to trust.** Without `TRUSTED_PROXIES`, every client behind your proxy shares one rate-limit bucket. Trust only networks that clients cannot reach directly, or they can spoof their address. Set `BASE_URL` to your public URL.
-- **Public instance?** Set `WRITE_TOKENS` so only people you trust can upload. There is no storage quota: the limits are the per-paste size (`MAX_BODY_BYTES`), the lifetime cap (`MAX_TTL`) and the per-IP rate limit. Lower them, and watch `stored_bytes` in `/healthz`, if you accept anonymous uploads.
+- **Tell Ravenbin which proxies to trust.** Without `TRUSTED_PROXIES`, every client behind your proxy shares one rate-limit bucket. Trust only networks that clients cannot reach directly, or they can spoof their address. Set `BASE_URL` to your public URL. Have the proxy overwrite `X-Forwarded-Proto`, append the real peer to `X-Forwarded-For` and strip untrusted `CF-Connecting-IP` headers. Disable deduplication if identical uploads should never reveal a shared link.
+- **Public instance?** Set `WRITE_TOKENS` so only people you trust can upload. Set `MAX_STORAGE_BYTES` and monitor disk usage and inode counts. Uploads and cold reads buffer whole S2 blocks. Size `MAX_CONCURRENT` for several times the largest paste per request, plus the cache and index. Limit connections at the proxy.
 - **`/healthz` is public** and reports paste counts and storage sizes. Restrict it at the proxy if you do not want that visible.
 - **Back up** by snapshotting `DATA_DIR`. Files are written atomically, and the index is rebuilt from the directory on start.
 
@@ -143,6 +164,20 @@ location / {
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
+
+## Development checks
+
+```sh
+go test -race -count=1 ./...
+go vet ./...
+go mod verify
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+go test -run '^$' -bench . -benchmem -cpu=4 ./...
+RAVENBIN_BENCH=1 RAW_ONLY=false go test -run '^TestLoad$' -count=5 -cpu=4 -v ./internal/httpapi
+RAVENBIN_BENCH=1 RAW_ONLY=true go test -run '^TestLoad$' -count=5 -cpu=4 -v ./internal/httpapi
+```
+
+The load test uses eight loopback clients, temporary storage, warm reads and roughly 64 KiB of log text. Rate limiting and deduplication are off. Compare runs on the same machine. The handler benchmarks discard output and exclude network transfer.
 
 ## Contributing
 

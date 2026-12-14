@@ -18,12 +18,19 @@
       return true;
     } catch {
       const area = document.createElement("textarea");
+      const previous = document.activeElement;
+      area.className = "clipboard";
       area.value = text;
       document.body.append(area);
-      area.select();
-      const ok = document.execCommand("copy");
-      area.remove();
-      return ok;
+      try {
+        area.select();
+        return document.execCommand("copy");
+      } catch {
+        return false;
+      } finally {
+        area.remove();
+        previous?.focus({ preventScroll: true });
+      }
     }
   };
 

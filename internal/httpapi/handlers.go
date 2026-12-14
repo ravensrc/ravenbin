@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,11 +50,12 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	// `curl --data-binary` labels bodies as form-urlencoded, so the content
 	// type is not enforced and the body is never form-parsed. Multipart is
 	// refused because it would be stored with its boundaries.
-	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
+	ct := r.Header.Values("Content-Type")
+	if len(ct) > 1 || len(ct) == 1 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(ct[0])), "multipart/") {
 		writeError(w, http.StatusUnsupportedMediaType, "send the text as the raw request body, not multipart")
 		return
 	}
-	if ce := r.Header.Get("Content-Encoding"); ce != "" && !strings.EqualFold(ce, "identity") {
+	if ce := r.Header.Values("Content-Encoding"); len(ce) > 1 || len(ce) == 1 && !strings.EqualFold(ce[0], "identity") {
 		writeError(w, http.StatusUnsupportedMediaType, "compressed request bodies are not supported")
 		return
 	}
@@ -65,9 +66,9 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limit := s.cfg.MaxBodyBytes
-	tooLarge := fmt.Sprintf("body exceeds %d bytes", limit)
+	tooLarge := func() { writeError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("body exceeds %d bytes", limit)) }
 	if r.ContentLength > limit {
-		writeError(w, http.StatusRequestEntityTooLarge, tooLarge)
+		tooLarge()
 		return
 	}
 	buf := bodyPool.Get().(*bytes.Buffer)
@@ -85,7 +86,7 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, limit)); err != nil {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
-			writeError(w, http.StatusRequestEntityTooLarge, tooLarge)
+			tooLarge()
 		} else {
 			writeError(w, http.StatusBadRequest, "could not read request body")
 		}
@@ -96,7 +97,14 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	res, err := s.store.Put(buf.Bytes(), opts)
+	if errors.Is(err, storage.ErrFull) {
+		writeError(w, http.StatusInsufficientStorage, "storage limit reached")
+		return
+	}
 	if err != nil {
 		s.internalError(w, "store paste", err)
 		return
@@ -113,23 +121,31 @@ func (s *Server) handleCreate(w http.ResponseWriter, r *http.Request) {
 // uploadOptions reads headers first, then query parameters. Malformed values
 // are rejected: a typo must not silently produce a non-burning paste.
 func (s *Server) uploadOptions(r *http.Request) (storage.PutOptions, error) {
-	q := r.URL.Query()
-	first := func(header, param string) (string, bool) {
-		if v := r.Header.Get(header); v != "" {
-			return v, true
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return storage.PutOptions{}, errors.New("invalid query")
+	}
+	option := func(header, param string) (string, bool) {
+		values := r.Header.Values(header)
+		if len(values) == 0 {
+			values = q[param]
 		}
-		return q.Get(param), q.Has(param)
+		if len(values) != 1 {
+			// Repeated options must fail validation, just like an empty value.
+			return "", len(values) > 0
+		}
+		return values[0], true
 	}
 
 	o := storage.PutOptions{TTL: s.cfg.DefaultTTL}
-	if v, ok := first("X-Expire-After", "ttl"); ok {
+	if v, ok := option("X-Expire-After", "ttl"); ok {
 		d, err := config.ParseDuration(v)
 		if err != nil {
 			return o, errors.New("invalid ttl: use a value such as 1h, 24h or 7d")
 		}
 		o.TTL = s.cfg.ClampTTL(d)
 	}
-	if v, ok := first("X-Burn-After-Read", "burn"); ok {
+	if v, ok := option("X-Burn-After-Read", "burn"); ok {
 		burn, err := strconv.ParseBool(v)
 		if err != nil {
 			return o, errors.New("invalid burn flag: use true or false")
@@ -142,24 +158,29 @@ func (s *Server) uploadOptions(r *http.Request) (storage.PutOptions, error) {
 func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if !storage.ValidKey(key) {
+		if r.Pattern == "GET /{key}" {
+			writeError(w, http.StatusNotFound, "paste not found")
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid key")
 		return
 	}
-	meta, err := s.store.Stat(key)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "paste not found")
-		return
-	}
-	// HEAD must never consume a burn paste.
-	if r.Method == http.MethodHead {
-		setRawHeaders(w.Header(), meta)
-		return
-	}
-	if !meta.Burn && etagMatches(r.Header.Get("If-None-Match"), etag(meta)) {
-		setRawHeaders(w.Header(), meta)
-		w.Header().Del("Content-Length")
-		w.WriteHeader(http.StatusNotModified)
-		return
+	if match := r.Header.Get("If-None-Match"); r.Method == http.MethodHead || match != "" {
+		meta, err := s.store.Stat(key)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "paste not found")
+			return
+		}
+		if !meta.Burn && match != "" && etagMatches(match, etag(meta)) {
+			setRawHeaders(w.Header(), meta)
+			w.Header().Del("Content-Length")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.Method == http.MethodHead {
+			setRawHeaders(w.Header(), meta)
+			return
+		}
 	}
 	content, err := s.store.Get(key)
 	if errors.Is(err, storage.ErrNotFound) {
@@ -183,13 +204,13 @@ func setRawHeaders(h http.Header, m storage.Meta) {
 		return
 	}
 	h.Set("ETag", etag(m))
-	h.Set("Cache-Control", immutableCache)
+	h.Set("Cache-Control", "private, no-cache")
 }
 
 func etag(m storage.Meta) string { return `"` + hex.EncodeToString(m.Hash[:16]) + `"` }
 
 func etagMatches(header, tag string) bool {
-	for _, v := range strings.Split(header, ",") {
+	for v := range strings.SplitSeq(header, ",") {
 		if v = strings.TrimPrefix(strings.TrimSpace(v), "W/"); v == tag || v == "*" {
 			return true
 		}
@@ -267,7 +288,9 @@ func (s *Server) internalError(w http.ResponseWriter, what string, err error) {
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeJSON(w, status, struct {
+		Error string `json:"error"`
+	}{msg})
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

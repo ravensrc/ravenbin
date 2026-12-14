@@ -65,11 +65,12 @@ func main() {
 
 func run(cfg config.Config, log *slog.Logger) error {
 	store, err := storage.Open(storage.Options{
-		Dir:           cfg.DataDir,
-		CacheBytes:    cfg.CacheSizeMB << 20,
-		MaxPasteBytes: int(cfg.MaxBodyBytes),
-		Deduplicate:   cfg.Deduplicate,
-		Logger:        log,
+		Dir:             cfg.DataDir,
+		MaxStorageBytes: cfg.MaxStorageBytes,
+		CacheBytes:      cfg.CacheSizeMB << 20,
+		MaxPasteBytes:   int(cfg.MaxBodyBytes),
+		Deduplicate:     cfg.Deduplicate,
+		Logger:          log,
 	})
 	if err != nil {
 		return err
@@ -86,11 +87,19 @@ func run(cfg config.Config, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	log.Info("ravenbin listening", "version", buildVersion(), "addr", cfg.ListenAddr, "data", cfg.DataDir,
+	ln, err := net.Listen("tcp", cfg.ListenAddr)
+	if err != nil {
+		return err
+	}
+	log.Info("ravenbin listening", "version", buildVersion(), "addr", ln.Addr(), "raw_only", cfg.RawOnly,
 		"pastes", store.Stats().ActivePastes, "uploads_require_token", len(cfg.WriteTokens) > 0)
 
+	return serve(ctx, stop, srv, ln, log)
+}
+
+func serve(ctx context.Context, stop context.CancelFunc, srv *http.Server, ln net.Listener, log *slog.Logger) error {
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case err := <-errc:
 		return err
@@ -103,6 +112,7 @@ func run(cfg config.Config, log *slog.Logger) error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
+		_ = srv.Close()
 		return err
 	}
 	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
@@ -120,7 +130,11 @@ func probe(listen string) error {
 	case "", "0.0.0.0", "::":
 		host = "127.0.0.1"
 	}
-	client := http.Client{Timeout: 3 * time.Second}
+	client := http.Client{
+		Timeout:       3 * time.Second,
+		Transport:     &http.Transport{},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
 	if err != nil {
 		return err

@@ -18,8 +18,9 @@
   </header>
 
   <main>
+    <noscript><p class="notice">Enable JavaScript to create links or upload directly to POST /documents.</p></noscript>
     <form id="form" data-max="{{.MaxBytes}}">
-      <textarea id="text" aria-label="Text to share" spellcheck="false" autofocus
+      <textarea id="text" aria-label="Text to share" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="size" autofocus
         placeholder="Paste or type here, or drop a text file. Ctrl/⌘ + Enter creates the link."></textarea>
       <div class="bar controls">
         <label>Expires in
@@ -35,7 +36,7 @@
 
     <section id="result" class="panel" hidden>
       <h2>Link ready</h2>
-      <p class="row"><input id="link" readonly aria-label="Paste link"><button type="button" id="copy-link">Copy link</button><a class="button" id="open">Open</a></p>
+      <p class="row"><input id="link" readonly aria-label="Paste link"><button type="button" id="copy-link" aria-live="polite">Copy link</button><a class="button" id="open">Open</a></p>
       <div id="token-row">
         <p class="meta">Delete token (shown only once):</p>
         <p class="row"><input id="delete-token" readonly aria-label="Delete token"><button type="button" id="delete">Delete paste</button></p>

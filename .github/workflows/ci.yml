@@ -21,9 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        # go.mod's minimum, the previous release and the current release.
-        go: [oldstable, stable]
+        # Keep testing the minimum supported Go minor.
+        go: ["1.26.x", stable]
         include:
+          - os: windows-latest
+            go: stable
           - os: macos-latest
             go: stable
     steps:
@@ -38,6 +40,7 @@ jobs:
       - name: Test
         run: go test -race -count=1 -covermode=atomic -coverprofile=coverage.out ./...
       - name: Coverage summary
+        shell: bash
         run: go tool cover -func=coverage.out | tail -n 1
 
   lint:
@@ -52,6 +55,10 @@ jobs:
           go-version: stable
       - name: go mod tidy
         run: go mod tidy -diff
+      - run: go mod verify
+      - name: Check browser scripts
+        run: |
+          for script in internal/httpapi/static/*.js; do node --check "$script"; done
       - name: go vet
         run: go vet ./...
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -97,8 +104,9 @@ jobs:
           tags: ravenbin:ci
       - name: Smoke test
         run: |
-          docker run -d --name ravenbin --read-only --cap-drop ALL \
-            --security-opt no-new-privileges:true -p 8080:8080 ravenbin:ci
+          set -euo pipefail
+          docker run -d -v pastes:/data --name ravenbin --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true -p 127.0.0.1:8080:8080 ravenbin:ci
           for _ in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/healthz >/dev/null 2>&1 && break
             sleep 1
@@ -107,6 +115,16 @@ jobs:
           test "$(curl -fsS "http://127.0.0.1:8080/raw/${key}")" = "hello from ci"
           docker exec ravenbin /ravenbin -healthcheck
           docker exec ravenbin /ravenbin -version
+          docker stop -t 25 ravenbin
+          test "$(docker inspect -f '{{.State.ExitCode}}' ravenbin)" = 0
+          docker run -d --name raw -v pastes:/data --read-only --cap-drop ALL \
+            -e RAW_ONLY=true -p 127.0.0.1:8080:8080 ravenbin:ci
+          base=http://127.0.0.1:8080
+          curl -fsS --retry-connrefused --retry 5 "$base/healthz" >/dev/null
+          test "$(curl -sS -o /dev/null -w '%{response_code} %{size_download}' "$base/")" = "302 0"
+          test "$(curl -fsS "$base/$key")" = "hello from ci"
+          test "$(curl -sS -o /dev/null -w '%{response_code}' "$base/static/app.css")" = 404
+          docker exec raw /ravenbin -healthcheck
       - name: Container logs
         if: always()
         run: docker logs ravenbin

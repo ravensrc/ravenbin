@@ -22,16 +22,18 @@ const shardCount = 32
 var (
 	ErrNotFound  = errors.New("paste not found")
 	ErrForbidden = errors.New("invalid delete token")
+	ErrFull      = errors.New("storage limit reached")
 	ErrEmpty     = errors.New("empty paste")
 )
 
 // Options configures a Store.
 type Options struct {
-	Dir           string
-	CacheBytes    int64
-	MaxPasteBytes int
-	Deduplicate   bool
-	Logger        *slog.Logger
+	Dir             string
+	CacheBytes      int64
+	MaxPasteBytes   int
+	MaxStorageBytes int64
+	Deduplicate     bool
+	Logger          *slog.Logger
 }
 
 // Meta describes a stored paste.
@@ -97,19 +99,24 @@ type shard struct {
 }
 
 type dedupeShard struct {
-	mu sync.Mutex
-	m  map[[sha256.Size]byte]string // content hash -> key
+	upload sync.Mutex
+	mu     sync.Mutex
+	m      map[[sha256.Size]byte]string // content hash -> key
 }
 
 // Store is safe for concurrent use.
 type Store struct {
-	dir    string
-	log    *slog.Logger
-	seed   maphash.Seed
-	shards [shardCount]shard
-	dedupe *[shardCount]dedupeShard // nil when disabled
-	cache  *cache
-	reaper *reaper
+	dir         string
+	generateKey func() (string, error)
+	maxPaste    int
+	maxStorage  int64
+	reserved    atomic.Int64
+	log         *slog.Logger
+	seed        maphash.Seed
+	shards      [shardCount]shard
+	dedupe      *[shardCount]dedupeShard // nil when disabled
+	cache       *cache
+	reaper      *reaper
 
 	count, rawBytes, diskBytes atomic.Int64
 }
@@ -124,10 +131,13 @@ func Open(o Options) (*Store, error) {
 		return nil, fmt.Errorf("create data dir: %w", err)
 	}
 	s := &Store{
-		dir:   o.Dir,
-		log:   o.Logger,
-		seed:  maphash.MakeSeed(),
-		cache: newCache(o.CacheBytes, o.MaxPasteBytes),
+		dir:         o.Dir,
+		generateKey: newKey,
+		maxPaste:    o.MaxPasteBytes,
+		maxStorage:  o.MaxStorageBytes,
+		log:         o.Logger,
+		seed:        maphash.MakeSeed(),
+		cache:       newCache(o.CacheBytes, o.MaxPasteBytes),
 	}
 	for i := range s.shards {
 		s.shards[i].m = make(map[string]*entry)
@@ -142,6 +152,7 @@ func Open(o Options) (*Store, error) {
 	if err := s.load(); err != nil {
 		return nil, fmt.Errorf("load index: %w", err)
 	}
+	s.reserved.Add(s.diskBytes.Load())
 	go s.reaper.run()
 	return s, nil
 }
@@ -154,31 +165,34 @@ func (s *Store) Put(data []byte, o PutOptions) (PutResult, error) {
 	if len(data) == 0 {
 		return PutResult{}, ErrEmpty
 	}
+	if len(data) > maxPasteSize || s.maxPaste > 0 && len(data) > s.maxPaste {
+		return PutResult{}, errors.New("paste too large")
+	}
 	if o.TTL <= 0 {
 		return PutResult{}, errors.New("ttl must be positive")
 	}
-	now := time.Now()
 	hash := sha256.Sum256(data)
+	if !o.Burn && s.dedupe != nil {
+		lock := &s.dedupe[hash[0]%shardCount].upload
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	now := time.Now()
+	if now.Add(o.TTL).UnixNano() <= now.UnixNano() {
+		return PutResult{}, errors.New("expiry out of range")
+	}
 	if !o.Burn {
 		if e := s.findDuplicate(hash, int64(len(data)), now, o.TTL); e != nil {
 			return PutResult{Meta: e.Meta, Deduplicated: true}, nil
 		}
 	}
 
-	key, err := newKey()
-	if err != nil {
-		return PutResult{}, err
-	}
-	if s.lookup(key) != nil {
-		return PutResult{}, errors.New("key collision")
-	}
 	token, err := newToken()
 	if err != nil {
 		return PutResult{}, err
 	}
 	e := &entry{
 		Meta: Meta{
-			Key:       key,
 			CreatedAt: now,
 			ExpiresAt: now.Add(o.TTL),
 			Size:      int64(len(data)),
@@ -187,11 +201,28 @@ func (s *Store) Put(data []byte, o PutOptions) (PutResult, error) {
 		},
 		tokenHash: sha256.Sum256([]byte(token)),
 	}
-	if e.diskSize, err = s.writeFile(e, data); err != nil {
-		return PutResult{}, fmt.Errorf("persist paste: %w", err)
+	for range 8 {
+		e.Key, err = s.generateKey()
+		if err != nil {
+			return PutResult{}, err
+		}
+		if !ValidKey(e.Key) {
+			return PutResult{}, errors.New("invalid generated key")
+		}
+		if s.lookup(e.Key) != nil {
+			continue
+		}
+		e.diskSize, err = s.writeFile(e, data)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return PutResult{}, fmt.Errorf("persist paste: %w", err)
+		}
+		s.insert(e)
+		return PutResult{Meta: e.Meta, DeleteToken: token}, nil
 	}
-	s.insert(e)
-	return PutResult{Meta: e.Meta, DeleteToken: token}, nil
+	return PutResult{}, errors.New("could not allocate a unique key")
 }
 
 // Stat returns metadata without reading (or burning) the paste.
@@ -241,6 +272,7 @@ func (s *Store) consume(e *entry) (Content, error) {
 	}
 	c, err := s.readFile(e, false)
 	if errors.Is(err, fs.ErrNotExist) {
+		s.reserved.Add(-e.diskSize)
 		return Content{}, ErrNotFound
 	}
 	if err == nil {
@@ -252,6 +284,7 @@ func (s *Store) consume(e *entry) (Content, error) {
 		s.restore(e)
 		return Content{}, fmt.Errorf("burn %s: %w", e.Key, err)
 	}
+	s.reserved.Add(-e.diskSize)
 	return c, nil
 }
 
@@ -272,6 +305,7 @@ func (s *Store) Delete(key, token string) error {
 		s.restore(e)
 		return fmt.Errorf("delete %s: %w", key, err)
 	}
+	s.reserved.Add(-e.diskSize)
 	return nil
 }
 
@@ -371,7 +405,9 @@ func (s *Store) expire(key string) {
 	}
 	if err := s.removeFile(key, false); err != nil {
 		s.log.Error("remove expired paste", "err", err)
+		return
 	}
+	s.reserved.Add(-e.diskSize)
 }
 
 // findDuplicate returns an existing paste with the same content whose expiry
@@ -389,7 +425,7 @@ func (s *Store) findDuplicate(hash [sha256.Size]byte, size int64, now time.Time,
 		return nil
 	}
 	e := s.lookup(key)
-	if e == nil || e.Burn || e.Size != size {
+	if e == nil || e.Burn || e.Size != size || e.Hash != hash {
 		return nil
 	}
 	want := now.Add(ttl)
