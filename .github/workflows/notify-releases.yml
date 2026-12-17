@@ -1,0 +1,18 @@
+﻿name: Notify releases
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  notify:
+    if: github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify release repository
+        env:
+          GH_TOKEN: ${{ secrets.CDN_DISPATCH_TOKEN }}
+          CDN_REPOSITORY: ${{ vars.CDN_REPOSITORY || secrets.CDN_REPOSITORY }}
+        run: gh api "repos/$CDN_REPOSITORY/dispatches" -f event_type=release-published
